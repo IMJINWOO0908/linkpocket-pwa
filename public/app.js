@@ -1,0 +1,604 @@
+(() => {
+  const $ = (id) => document.getElementById(id);
+
+  const input = $('link');
+  const clearBtn = $('clear');
+  const pasteBtn = $('paste');
+  const grid = $('grid');
+  const emptyState = $('emptyState');
+  const hint = $('hint');
+  const loader = $('loader');
+  const retryBtn = $('retryBtn');
+  const summary = $('summary');
+  const allBtn = $('all');
+  const shareBtn = $('shareBtn');
+  const zipBtn = $('zipBtn');
+  const dest = $('dest');
+  const progressWrap = $('progressWrap');
+  const progressBar = $('progressBar');
+  const progressFill = $('progressFill');
+  const progressText = $('progressText');
+  const updateToast = $('updateToast');
+  const updateReloadBtn = $('updateReloadBtn');
+
+  const IG_URL_RE =
+    /^(?:https?:\/\/)?(?:(?:www|m)\.)?instagram\.com\/(?:[\w.]+\/)?(?:p|reels?|tv)\/([\w-]{5,30})(?:[/?#]|$)/i;
+
+  let items = [];
+  let code = '';
+  let version = 0;
+  let timer = null;
+  let busy = false;
+  let waitingWorker = null;
+  let activeObjectUrls = [];
+
+  function revokeThumbs() {
+    for (const u of activeObjectUrls) URL.revokeObjectURL(u);
+    activeObjectUrls = [];
+  }
+
+  function setStatus(text, isError = false) {
+    dest.textContent = text;
+    dest.classList.toggle('error', isError);
+  }
+
+  function setEmptyMessage(text, { loading = false, error = false, canRetry = false } = {}) {
+    hint.textContent = text;
+    loader.hidden = !loading;
+    emptyState.classList.toggle('error', error);
+    retryBtn.hidden = !canRetry;
+  }
+
+  function setProgress(pct, label) {
+    if (pct === null) {
+      progressWrap.hidden = true;
+      progressFill.style.width = '0%';
+      progressBar.setAttribute('aria-valuenow', '0');
+      progressText.textContent = '0%';
+      return;
+    }
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    progressWrap.hidden = false;
+    progressFill.style.width = clamped + '%';
+    progressBar.setAttribute('aria-valuenow', String(clamped));
+    progressText.textContent = label || clamped + '%';
+  }
+
+  function updateControls() {
+    const selected = items.filter((x) => x.selected);
+    const n = selected.length;
+    summary.textContent = items.length ? `${n} / ${items.length} 선택` : '';
+    allBtn.hidden = !items.length;
+    allBtn.disabled = busy || !items.length;
+    allBtn.textContent = n && n === items.length ? '전체 해제' : '전체 선택';
+    clearBtn.hidden = !input.value || busy;
+    pasteBtn.hidden = busy;
+    input.disabled = busy;
+
+    const canShareFiles = typeof navigator.share === 'function' && typeof navigator.canShare === 'function';
+    shareBtn.disabled = busy || !n || !canShareFiles;
+    shareBtn.title = canShareFiles ? '공유 시트에서 이미지/비디오 저장' : '이 브라우저는 파일 공유를 지원하지 않습니다.';
+    zipBtn.disabled = busy || !n;
+
+    if (busy) {
+      zipBtn.textContent = '처리 중…';
+    } else if (n === 1) {
+      zipBtn.textContent = '↓  1개 다운로드';
+    } else if (n > 1) {
+      zipBtn.textContent = `↓  ${n}개 ZIP 다운로드`;
+    } else {
+      zipBtn.textContent = '선택 다운로드';
+    }
+
+    for (const x of items) {
+      if (x.btn) {
+        x.btn.setAttribute('aria-pressed', String(x.selected));
+        x.btn.disabled = busy;
+      }
+    }
+  }
+
+  function resetPreview(message = '링크를 입력하면 사진과 영상이 여기에 표시됩니다.') {
+    version++;
+    revokeThumbs();
+    items = [];
+    code = '';
+    grid.textContent = '';
+    setEmptyMessage(message);
+    setStatus('저장 위치 · 공유(사진 앱) 또는 파일 다운로드');
+    setProgress(null);
+    updateControls();
+  }
+
+  async function fetchPreview() {
+    const raw = input.value.trim();
+    if (!raw) {
+      resetPreview();
+      return;
+    }
+    const m = raw.match(IG_URL_RE);
+    if (!m) {
+      resetPreview();
+      setEmptyMessage('공개 Instagram 게시물(/p/) 또는 릴스(/reel/) 링크를 확인하세요.', { error: true });
+      return;
+    }
+
+    const v = ++version;
+    const id = m[1];
+    code = id;
+    revokeThumbs();
+    items = [];
+    grid.textContent = '';
+    setProgress(null);
+    setEmptyMessage('공개 게시물을 확인하고 있습니다…', { loading: true });
+    updateControls();
+
+    try {
+      const res = await fetch(`/api/fetch?id=${encodeURIComponent(id)}`, {
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+      });
+      if (v !== version) return;
+
+      let data = {};
+      try {
+        data = await res.json();
+      } catch {
+        data = {};
+      }
+
+      if (!res.ok || !Array.isArray(data.items) || !data.items.length) {
+        const msg =
+          data.error ||
+          '미디어를 찾지 못했습니다. 공개 게시물 여부와 네트워크 상태를 확인해 주세요.';
+        setEmptyMessage(msg, { error: true, canRetry: true });
+        return;
+      }
+
+      items = data.items.map((x, idx) => ({
+        i: typeof x.i === 'number' ? x.i : idx,
+        url: x.url,
+        thumb: x.thumb || null,
+        video: Boolean(x.video),
+        selected: true,
+        btn: null,
+        img: null,
+      }));
+
+      setEmptyMessage('사진이나 영상을 눌러 선택을 변경하세요.');
+      for (const x of items) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'media-card';
+        btn.setAttribute('aria-pressed', 'true');
+
+        const wrap = document.createElement('div');
+        wrap.className = 'thumb-wrap';
+
+        const img = document.createElement('img');
+        img.alt = `${x.i + 1}번 ${x.video ? '영상' : '사진'} 미리보기`;
+        img.decoding = 'async';
+
+        const fallback = document.createElement('span');
+        fallback.className = 'thumb-fallback';
+        fallback.textContent = x.thumb ? '불러오는 중…' : '미리보기 없음';
+
+        wrap.append(fallback, img);
+
+        const label = document.createElement('span');
+        label.className = 'badge-kind';
+        label.textContent = `${String(x.i + 1).padStart(2, '0')} ${x.video ? '▶ 영상' : '사진'}`;
+
+        btn.append(wrap, label);
+        btn.onclick = () => {
+          x.selected = !x.selected;
+          updateControls();
+        };
+
+        x.btn = btn;
+        x.img = img;
+        x.fallback = fallback;
+        grid.append(btn);
+      }
+      updateControls();
+      loadThumbs(v, items.slice());
+    } catch {
+      if (v !== version) return;
+      setEmptyMessage('네트워크 오류가 발생했습니다. 연결 상태를 확인하고 다시 시도해 주세요.', {
+        error: true,
+        canRetry: true,
+      });
+    }
+  }
+
+  async function loadThumbs(v, queue) {
+    async function worker() {
+      while (v === version && queue.length) {
+        const x = queue.shift();
+        if (!x.thumb) continue;
+        try {
+          const res = await fetch(`/api/thumb?url=${encodeURIComponent(x.thumb)}`, {
+            cache: 'no-store',
+          });
+          if (v !== version) return;
+          if (!res.ok) throw new Error('thumb fail');
+          const blob = await res.blob();
+          const objUrl = URL.createObjectURL(blob);
+          activeObjectUrls.push(objUrl);
+          x.img.onload = () => {
+            x.img.classList.add('loaded');
+            x.fallback.hidden = true;
+          };
+          x.img.src = objUrl;
+        } catch {
+          if (x.fallback) x.fallback.textContent = '미리보기 없음';
+        }
+      }
+    }
+    await Promise.all([worker(), worker(), worker()]);
+  }
+
+  function extFromMime(mime, fallbackVideo) {
+    const clean = (mime || '').split(';')[0].trim().toLowerCase();
+    const map = {
+      'image/jpeg': 'jpg',
+      'image/jpg': 'jpg',
+      'image/png': 'png',
+      'image/webp': 'webp',
+      'image/heic': 'heic',
+      'video/mp4': 'mp4',
+      'video/quicktime': 'mov',
+      'video/webm': 'webm',
+    };
+    return map[clean] || (fallbackVideo ? 'mp4' : 'jpg');
+  }
+
+  async function downloadBlobWithProgress(item, onChunk) {
+    const baseName = `${code}_${String(item.i + 1).padStart(2, '0')}`;
+    const apiUrl = `/api/download?url=${encodeURIComponent(item.url)}&name=${encodeURIComponent(baseName)}&v=${item.video ? '1' : '0'}`;
+    const res = await fetch(apiUrl, { cache: 'no-store' });
+    if (!res.ok) {
+      let msg = '미디어 다운로드에 실패했습니다.';
+      try {
+        const j = await res.json();
+        if (j.error) msg = j.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+
+    const mime = res.headers.get('Content-Type') || (item.video ? 'video/mp4' : 'image/jpeg');
+    const total = Number(res.headers.get('Content-Length') || 0);
+    const ext = extFromMime(mime, item.video);
+    const filename = `${baseName}.${ext}`;
+
+    if (!res.body || !res.body.getReader) {
+      const buf = new Uint8Array(await res.arrayBuffer());
+      onChunk(buf.byteLength, buf.byteLength);
+      return { filename, mime, data: buf };
+    }
+
+    const reader = res.body.getReader();
+    const chunks = [];
+    let received = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      received += value.byteLength;
+      onChunk(received, total);
+    }
+
+    const data = new Uint8Array(received);
+    let offset = 0;
+    for (const c of chunks) {
+      data.set(c, offset);
+      offset += c.byteLength;
+    }
+    return { filename, mime, data };
+  }
+
+  // Pure JS CRC32 + STORE ZIP generator (zero external dependencies)
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      t[i] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function crc32(bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) {
+      c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  function buildZip(entries) {
+    const encoder = new TextEncoder();
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+
+    const now = new Date();
+    const dosTime = ((now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1)) & 0xffff;
+    const dosDate = (((Math.max(1980, now.getFullYear()) - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate()) & 0xffff;
+
+    for (const entry of entries) {
+      const nameBytes = encoder.encode(entry.filename);
+      const data = entry.data;
+      const crc = crc32(data);
+
+      const localHeader = new Uint8Array(30 + nameBytes.length);
+      const lv = new DataView(localHeader.buffer);
+      lv.setUint32(0, 0x04034b50, true);
+      lv.setUint16(4, 20, true);
+      lv.setUint16(6, 0x0800, true); // UTF-8
+      lv.setUint16(8, 0, true); // STORE
+      lv.setUint16(10, dosTime, true);
+      lv.setUint16(12, dosDate, true);
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, data.byteLength, true);
+      lv.setUint32(22, data.byteLength, true);
+      lv.setUint16(26, nameBytes.length, true);
+      lv.setUint16(28, 0, true);
+      localHeader.set(nameBytes, 30);
+
+      localParts.push(localHeader, data);
+
+      const centralHeader = new Uint8Array(46 + nameBytes.length);
+      const cv = new DataView(centralHeader.buffer);
+      cv.setUint32(0, 0x02014b50, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, dosTime, true);
+      cv.setUint16(14, dosDate, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, data.byteLength, true);
+      cv.setUint32(24, data.byteLength, true);
+      cv.setUint16(28, nameBytes.length, true);
+      cv.setUint16(30, 0, true);
+      cv.setUint16(32, 0, true);
+      cv.setUint16(34, 0, true);
+      cv.setUint16(36, 0, true);
+      cv.setUint32(38, 0, true);
+      cv.setUint32(42, offset, true);
+      centralHeader.set(nameBytes, 46);
+
+      centralParts.push(centralHeader);
+      offset += localHeader.byteLength + data.byteLength;
+    }
+
+    const centralSize = centralParts.reduce((s, p) => s + p.byteLength, 0);
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, entries.length, true);
+    ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, centralSize, true);
+    ev.setUint32(16, offset, true);
+    ev.setUint16(20, 0, true);
+
+    return new Blob([...localParts, ...centralParts, eocd], { type: 'application/zip' });
+  }
+
+  function triggerBrowserDownload(blob, filename) {
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+  }
+
+  async function handleDownload(mode) {
+    const queued = items.filter((x) => x.selected);
+    if (!queued.length || busy) return;
+
+    busy = true;
+    updateControls();
+    setProgress(2, '0%');
+
+    const downloaded = [];
+    let failCount = 0;
+
+    try {
+      for (let idx = 0; idx < queued.length; idx++) {
+        const item = queued[idx];
+        setStatus(`${idx + 1} / ${queued.length} 다운로드 중…`);
+        try {
+          const fileObj = await downloadBlobWithProgress(item, (got, total) => {
+            const partPct = total > 0 ? Math.min(1, got / total) : 0.5;
+            const overall = ((idx + partPct) / queued.length) * 100;
+            setProgress(overall, `${Math.round(overall)}%`);
+          });
+          downloaded.push({ item, ...fileObj });
+        } catch (err) {
+          failCount++;
+          console.error(err);
+        }
+      }
+
+      if (!downloaded.length) {
+        setProgress(null);
+        setStatus('다운로드에 실패했습니다. 링크 만료나 서버 차단 여부를 확인하세요.', true);
+        return;
+      }
+
+      setProgress(100, '100%');
+
+      if (mode === 'share') {
+        const files = downloaded.map((d) => new File([d.data], d.filename, { type: d.mime }));
+        if (navigator.canShare && navigator.canShare({ files })) {
+          try {
+            await navigator.share({
+              files,
+              title: `LinkPocket ${code}`,
+            });
+            for (const d of downloaded) d.item.selected = false;
+            setStatus(
+              `${downloaded.length}개 공유 열림 · '이미지/비디오 저장'을 선택하세요.` +
+                (failCount ? ` (${failCount}개 실패)` : '')
+            );
+          } catch (err) {
+            if (err && err.name === 'AbortError') {
+              setStatus('공유가 취소되었습니다.');
+            } else {
+              setStatus('공유 시트를 열 수 없어 파일 다운로드로 전환했습니다.');
+              saveDownloadedFiles(downloaded, failCount);
+            }
+          }
+        } else {
+          setStatus('이 기기/개수에서는 사진 앱 직접 공유를 지원하지 않아 파일로 저장합니다.');
+          saveDownloadedFiles(downloaded, failCount);
+        }
+      } else {
+        saveDownloadedFiles(downloaded, failCount);
+      }
+    } finally {
+      busy = false;
+      updateControls();
+      setTimeout(() => {
+        if (!busy) setProgress(null);
+      }, 1800);
+    }
+  }
+
+  function saveDownloadedFiles(downloaded, failCount) {
+    if (downloaded.length === 1) {
+      const d = downloaded[0];
+      triggerBrowserDownload(new Blob([d.data], { type: d.mime }), d.filename);
+      d.item.selected = false;
+      setStatus(`1개 다운로드 완료 (${d.filename})` + (failCount ? ` · ${failCount}개 실패` : ''));
+      return;
+    }
+
+    const zipBlob = buildZip(downloaded);
+    const zipName = `LinkPocket_${code}_${downloaded.length}files.zip`;
+    triggerBrowserDownload(zipBlob, zipName);
+    for (const d of downloaded) d.item.selected = false;
+    setStatus(
+      `${downloaded.length}개 ZIP 다운로드 완료 · 파일 앱에서 압축을 푸세요.` +
+        (failCount ? ` (${failCount}개 실패)` : '')
+    );
+  }
+
+  // Events
+  input.oninput = () => {
+    clearTimeout(timer);
+    updateControls();
+    if (!input.value.trim()) {
+      resetPreview();
+      return;
+    }
+    timer = setTimeout(fetchPreview, 500);
+  };
+
+  input.onkeydown = (e) => {
+    if (e.key === 'Enter') {
+      clearTimeout(timer);
+      input.blur();
+      fetchPreview();
+    }
+  };
+
+  clearBtn.onclick = () => {
+    input.value = '';
+    resetPreview();
+    input.focus();
+  };
+
+  pasteBtn.onclick = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text && text.trim()) {
+        input.value = text.trim();
+        updateControls();
+        fetchPreview();
+      } else {
+        setStatus('클립보드가 비어 있습니다.', true);
+      }
+    } catch {
+      input.focus();
+      setStatus('입력창을 길게 눌러 붙여넣기를 선택해 주세요.');
+    }
+  };
+
+  retryBtn.onclick = fetchPreview;
+
+  allBtn.onclick = () => {
+    const on = !items.every((x) => x.selected);
+    items.forEach((x) => (x.selected = on));
+    updateControls();
+  };
+
+  shareBtn.onclick = () => handleDownload('share');
+  zipBtn.onclick = () => handleDownload('zip');
+
+  // Dialogs
+  $('noticeBtn').onclick = () => $('noticeDialog').showModal();
+  $('installHelpBtn').onclick = () => $('installDialog').showModal();
+  document.querySelectorAll('[data-close]').forEach((btn) => {
+    btn.onclick = () => {
+      const target = document.getElementById(btn.getAttribute('data-close'));
+      if (target && target.open) target.close();
+    };
+  });
+  document.querySelectorAll('dialog').forEach((dlg) => {
+    dlg.addEventListener('click', (e) => {
+      if (e.target === dlg) dlg.close();
+    });
+  });
+
+  // Service Worker registration + update prompt
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', async () => {
+      try {
+        const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+        if (reg.waiting) {
+          waitingWorker = reg.waiting;
+          updateToast.hidden = false;
+        }
+        reg.addEventListener('updatefound', () => {
+          const nw = reg.installing;
+          if (!nw) return;
+          nw.addEventListener('statechange', () => {
+            if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+              waitingWorker = nw;
+              updateToast.hidden = false;
+            }
+          });
+        });
+      } catch {
+        // SW unavailable (e.g. non-HTTPS local preview)
+      }
+    });
+
+    let refreshing = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (refreshing) return;
+      refreshing = true;
+      window.location.reload();
+    });
+  }
+
+  updateReloadBtn.onclick = () => {
+    if (waitingWorker) {
+      waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+    } else {
+      window.location.reload();
+    }
+  };
+
+  updateControls();
+})();

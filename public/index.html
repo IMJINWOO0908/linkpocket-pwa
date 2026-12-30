@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#08685e">
+  <meta name="description" content="공개 Instagram 게시물·릴스의 사진과 영상을 iPad에서 미리보고 저장하는 광고 없는 무료 PWA 웹앱">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="LinkPocket">
+  <meta name="format-detection" content="telephone=no">
+  <title>LinkPocket</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img src="/logo.png" alt="LinkPocket 로고" width="32" height="32">
+        <div class="brand-text">
+          <strong>LinkPocket</strong>
+          <span class="brand-sub">광고 없음 · 공개 게시물 전용</span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="installHelpBtn" class="ghost-btn" type="button" aria-haspopup="dialog" aria-controls="installDialog">홈 화면 추가</button>
+        <button id="noticeBtn" class="ghost-btn" type="button" aria-haspopup="dialog" aria-controls="noticeDialog">안내</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="appMain">
+    <section class="input-section" aria-label="링크 입력">
+      <label for="link">게시물 또는 릴스 링크</label>
+      <div class="entry">
+        <input
+          id="link"
+          type="url"
+          inputmode="url"
+          autocomplete="off"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          placeholder="https://www.instagram.com/reel/…"
+          enterkeyhint="go"
+        >
+        <button id="paste" class="chip-btn" type="button" aria-label="클립보드 붙여넣기">붙여넣기</button>
+        <button id="clear" class="icon-btn" type="button" hidden aria-label="링크 지우기">×</button>
+      </div>
+      <p class="helper-line">공개 게시물(`/p/`), 릴스(`/reel/`, `/reels/`), TV(`/tv/`) 링크를 지원합니다.</p>
+    </section>
+
+    <section class="preview-head" aria-label="미리보기 헤더">
+      <div class="preview-title-wrap">
+        <h2>미리보기</h2>
+        <b id="summary" aria-live="polite"></b>
+      </div>
+      <button id="all" class="soft-btn" type="button" hidden>전체 선택</button>
+    </section>
+
+    <div id="grid" class="grid" aria-live="polite"></div>
+
+    <aside id="emptyState" class="empty-state">
+      <img src="/logo.png" alt="" width="56" height="56">
+      <p id="hint">링크를 입력하면 사진과 영상이 여기에 표시됩니다.</p>
+      <div id="loader" class="spinner" hidden aria-hidden="true"></div>
+      <button id="retryBtn" class="soft-btn" type="button" hidden>다시 시도</button>
+    </aside>
+
+    <section class="legal-strip" aria-label="저작권 및 개인정보 안내">
+      <p>
+        저작권이 있는 콘텐츠는 권리자의 허락을 받았거나 정당한 사용 권한이 있는 경우에만 저장하세요.
+        LinkPocket은 사용자 링크나 다운로드 기록을 서버에 저장하지 않습니다.
+      </p>
+    </section>
+  </main>
+
+  <div id="updateToast" class="update-toast" role="status" aria-live="polite" hidden>
+    <span>새 버전이 준비되었습니다.</span>
+    <button id="updateReloadBtn" type="button">새로고침</button>
+  </div>
+
+  <footer class="action-bar" aria-label="다운로드 작업">
+    <div class="action-inner">
+      <div class="progress-wrap" id="progressWrap" hidden>
+        <div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressBar">
+          <div class="progress-fill" id="progressFill"></div>
+        </div>
+        <span id="progressText" class="progress-text">0%</span>
+      </div>
+      <span id="dest" class="dest" aria-live="polite">저장 위치 · 공유(사진 앱) 또는 파일 다운로드</span>
+      <div class="action-buttons">
+        <button id="shareBtn" class="btn-secondary" type="button" disabled>사진 앱 저장</button>
+        <button id="zipBtn" class="btn-primary" type="button" disabled>선택 다운로드</button>
+      </div>
+    </div>
+  </footer>
+
+  <dialog id="noticeDialog" class="sheet" aria-labelledby="noticeTitle">
+    <div class="sheet-card">
+      <div class="sheet-head">
+        <h3 id="noticeTitle">저작권 및 이용 안내</h3>
+        <button class="icon-btn" type="button" data-close="noticeDialog" aria-label="닫기">×</button>
+      </div>
+      <div class="sheet-body">
+        <p><strong>1. 공개 콘텐츠 전용</strong><br>LinkPocket은 공개적으로 접근 가능하며 본인이 사용 권한을 가진 게시물·릴스만 처리합니다. 비공개 계정, 로그인 필요 게시물, 스토리는 지원하지 않으며 접근 제한을 우회하지 않습니다.</p>
+        <p><strong>2. 저작권 책임</strong><br>저장한 사진·영상의 저작권은 원작자 및 권리자에게 있습니다. 개인 감상 등 정당한 범위 밖의 무단 재배포·상업적 이용은 금지됩니다.</p>
+        <p><strong>3. 개인정보 보호</strong><br>무료 서버 프록시는 허용된 도메인(<code>instagram.com</code>, <code>*.cdninstagram.com</code>, <code>*.fbcdn.net</code>)만 연결하며, 입력한 링크·IP·다운로드 기록을 별도 DB나 로그에 저장하지 않습니다.</p>
+        <p><strong>4. 무료 서버 제한 안내</strong><br>Instagram이 Cloudflare 무료 서버 IP에 일시적인 로그인 화면이나 요청 제한을 걸 수 있습니다. 이 경우 오류가 표시되며, 정상 작동하는 것처럼 꾸미지 않습니다.</p>
+      </div>
+      <div class="sheet-foot">
+        <button class="btn-primary full" type="button" data-close="noticeDialog">확인</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="installDialog" class="sheet" aria-labelledby="installTitle">
+    <div class="sheet-card">
+      <div class="sheet-head">
+        <h3 id="installTitle">iPad 홈 화면에 추가하기</h3>
+        <button class="icon-btn" type="button" data-close="installDialog" aria-label="닫기">×</button>
+      </div>
+      <div class="sheet-body">
+        <ol class="steps">
+          <li><strong>Safari</strong>로 이 주소에 접속합니다.</li>
+          <li>오른쪽 위(또는 주소창 옆)의 <strong>공유 버튼(□↑)</strong>을 누릅니다.</li>
+          <li>메뉴에서 <strong>홈 화면에 추가</strong>를 선택합니다.</li>
+          <li>이름이 <strong>LinkPocket</strong>인지 확인하고 <strong>추가</strong>를 누릅니다.</li>
+          <li>이제 홈 화면 아이콘을 눌러 일반 앱처럼 단독 화면으로 실행할 수 있습니다.</li>
+        </ol>
+        <p class="sheet-tip">탈옥, 개발자 모드, 인증서·프로파일 설치, Mac, 유료 결제가 전혀 필요 없습니다.</p>
+      </div>
+      <div class="sheet-foot">
+        <button class="btn-primary full" type="button" data-close="installDialog">확인</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>
