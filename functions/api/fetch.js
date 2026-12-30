@@ -1,4 +1,5 @@
 import {
+  limitedBody,
   extractMediaFromBody,
   isSameOriginAllowed,
   isValidShortcode,
@@ -34,11 +35,6 @@ export async function onRequestGet(context) {
     },
   ];
 
-  let sawLoginWall = false;
-  let sawRateLimit = false;
-  let sawBlocked = false;
-  let sawNotFound = false;
-
   for (const attempt of attempts) {
     try {
       const { response } = await safeFetch(attempt.url, {
@@ -50,33 +46,20 @@ export async function onRequestGet(context) {
         },
       });
 
-      if (response.status === 429) {
-        sawRateLimit = true;
-        continue;
-      }
-      if (response.status === 401 || response.status === 403) {
-        sawBlocked = true;
-        continue;
-      }
-      if (response.status === 404) {
-        sawNotFound = true;
-        continue;
-      }
       if (response.status !== 200) {
-        continue;
+        response.body?.cancel().catch(() => {});
+        if (response.status === 404) continue;
+        const status = response.status;
+        const code = status === 429 ? 'rate_limited' : status === 401 ? 'login_required' : 'upstream_blocked';
+        return jsonResponse({code, error: 'Instagram 요청이 거부되었습니다 (HTTP ' + status + ').'}, status === 429 ? 429 : 502);
       }
-
-      const contentLength = Number(response.headers.get('Content-Length') || 0);
-      if (contentLength > MAX_TEXT_BYTES) continue;
-
-      const text = await response.text();
-      if (text.length > MAX_TEXT_BYTES) continue;
-
-      if (/LoginPage|"login_and_signup_page"|accounts\/login/.test(text) && !text.includes('contextJSON')) {
-        sawLoginWall = true;
-        continue;
+      const text = await new Response(limitedBody(response, MAX_TEXT_BYTES)).text();
+      if (/"LoginPage"|"login_and_signup_page"|"login_required"|<form[^>]+accounts\/login/i.test(text)) {
+        return jsonResponse({code:'login_required',error:'Instagram에서 로그인을 요구합니다.'}, 502);
       }
-
+      if (/"(?:challenge_required|checkpoint_required|feedback_required|rate_limit_error)"/i.test(text)) {
+        return jsonResponse({code:'upstream_blocked',error:'Instagram이 요청을 제한했습니다.'}, 502);
+      }
       const items = extractMediaFromBody(text, id);
       if (items.length > 0) {
         return jsonResponse({
@@ -87,44 +70,9 @@ export async function onRequestGet(context) {
         });
       }
     } catch (err) {
-      if (err.code === 'login_required') sawLoginWall = true;
-      else if (err.code === 'timeout') {
-        sawBlocked = true;
-      }
+      return jsonResponse({code:err.code || 'upstream_error', error:err.code ? err.message : 'Instagram 연결에 실패했습니다.'}, err.code === 'timeout' ? 504 : 502);
     }
   }
-
-  if (sawRateLimit) {
-    return jsonResponse(
-      {
-        code: 'rate_limited',
-        error:
-          '무료 서버 요청 한도가 Instagram 측에서 일시 제한되었습니다. 잠시 후 다시 시도하거나 원본 링크에서 직접 확인해 주세요.',
-      },
-      429
-    );
-  }
-  if (sawLoginWall) {
-    return jsonResponse(
-      {
-        code: 'login_required',
-        error:
-          'Instagram이 현재 서버 IP에 로그인 화면을 반환했습니다. 비공개 게시물이거나 무료 서버 IP가 제한된 상태일 수 있습니다.',
-      },
-      502
-    );
-  }
-  if (sawBlocked && !sawNotFound) {
-    return jsonResponse(
-      {
-        code: 'upstream_blocked',
-        error:
-          'Instagram이 무료 서버의 요청을 차단하거나 응답을 지연했습니다. 공개 게시물인지 확인하고 잠시 후 다시 시도해 주세요.',
-      },
-      502
-    );
-  }
-
   return jsonResponse(
     {
       code: 'not_found',

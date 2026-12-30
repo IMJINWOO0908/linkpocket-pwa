@@ -1,4 +1,5 @@
 import {
+  limitedBody,
   inferExtension,
   isAllowedUrl,
   isSameOriginAllowed,
@@ -30,6 +31,7 @@ export async function onRequestGet(context) {
     });
 
     if (response.status !== 200) {
+      response.body?.cancel().catch(() => {});
       return jsonResponse(
         { error: '미디어를 다운로드하지 못했습니다. 링크가 만료되었거나 차단되었습니다.', code: 'upstream_error' },
         502
@@ -38,11 +40,16 @@ export async function onRequestGet(context) {
 
     const lenHeader = Number(response.headers.get('Content-Length') || 0);
     if (lenHeader > MAX_DOWNLOAD_BYTES) {
+      response.body?.cancel().catch(() => {});
       return jsonResponse({ error: '파일 크기가 100MB를 초과하여 무료 프록시에서 처리할 수 없습니다.', code: 'too_large' }, 413);
     }
 
     const info = inferExtension(response.headers.get('Content-Type') || '', finalUrl, isVideoHint);
-    const base = sanitizeFilename(requestedName).replace(/\.(jpg|jpeg|png|webp|mp4|mov|webm)$/i, '');
+    if (!info || !response.body) {
+      response.body?.cancel().catch(() => {});
+      return jsonResponse({code:'unsupported_type',error:'지원하지 않는 미디어 형식입니다.'}, 415);
+    }
+    const base = sanitizeFilename(requestedName).replace(/\..*$/, '') || 'linkpocket_media';
     const fileName = `${base}.${info.ext}`;
 
     const headers = new Headers({
@@ -52,17 +59,17 @@ export async function onRequestGet(context) {
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
     });
-    if (lenHeader > 0) {
+    if (lenHeader > 0 && !response.headers.has("Content-Encoding")) {
       headers.set('Content-Length', String(lenHeader));
     }
 
-    return new Response(response.body, {
+    return new Response(limitedBody(response, MAX_DOWNLOAD_BYTES, 60000), {
       status: 200,
       headers,
     });
   } catch (err) {
     return jsonResponse(
-      { error: err.message || '다운로드 중 오류가 발생했습니다.', code: err.code || 'upstream_error' },
+      { error: (err.code === 'login_required' && err.message) || '다운로드 중 오류가 발생했습니다.', code: err.code || 'upstream_error' },
       err.code === 'timeout' ? 504 : 502
     );
   }

@@ -29,6 +29,8 @@
   let version = 0;
   let timer = null;
   let busy = false;
+  let prepared = null;
+  let progressTimer;
   let waitingWorker = null;
   let activeObjectUrls = [];
 
@@ -76,7 +78,9 @@
     input.disabled = busy;
 
     const canShareFiles = typeof navigator.share === 'function' && typeof navigator.canShare === 'function';
-    shareBtn.disabled = busy || !n || !canShareFiles;
+    shareBtn.disabled = busy || !n;
+    prepared = null;
+    shareBtn.textContent = canShareFiles ? '사진 앱 저장' : '파일 저장';
     shareBtn.title = canShareFiles ? '공유 시트에서 이미지/비디오 저장' : '이 브라우저는 파일 공유를 지원하지 않습니다.';
     zipBtn.disabled = busy || !n;
 
@@ -99,6 +103,7 @@
   }
 
   function resetPreview(message = '링크를 입력하면 사진과 영상이 여기에 표시됩니다.') {
+    clearTimeout(timer);
     version++;
     revokeThumbs();
     items = [];
@@ -111,6 +116,8 @@
   }
 
   async function fetchPreview() {
+    clearTimeout(timer);
+    if (busy) return;
     const raw = input.value.trim();
     if (!raw) {
       resetPreview();
@@ -147,6 +154,7 @@
         data = {};
       }
 
+      if (v !== version) return;
       if (!res.ok || !Array.isArray(data.items) || !data.items.length) {
         const msg =
           data.error ||
@@ -223,6 +231,7 @@
           if (v !== version) return;
           if (!res.ok) throw new Error('thumb fail');
           const blob = await res.blob();
+          if (v !== version) return;
           const objUrl = URL.createObjectURL(blob);
           activeObjectUrls.push(objUrl);
           x.img.onload = () => {
@@ -245,6 +254,7 @@
       'image/jpg': 'jpg',
       'image/png': 'png',
       'image/webp': 'webp',
+      'image/gif': 'gif',
       'image/heic': 'heic',
       'video/mp4': 'mp4',
       'video/quicktime': 'mov',
@@ -270,11 +280,14 @@
 
     const mime = res.headers.get('Content-Type') || (item.video ? 'video/mp4' : 'image/jpeg');
     const total = Number(res.headers.get('Content-Length') || 0);
+    const limit = 100 * 1024 * 1024;
+    if (total > limit) throw new Error('파일이 100MB를 초과합니다.');
     const ext = extFromMime(mime, item.video);
     const filename = `${baseName}.${ext}`;
 
     if (!res.body || !res.body.getReader) {
       const buf = new Uint8Array(await res.arrayBuffer());
+      if (!buf.length || buf.length > limit || (total && buf.length !== total)) throw new Error('파일 크기를 확인하세요.');
       onChunk(buf.byteLength, buf.byteLength);
       return { filename, mime, data: buf };
     }
@@ -285,11 +298,16 @@
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (received + value.length > limit) {
+        await reader.cancel();
+        throw new Error('파일이 100MB를 초과합니다.');
+      }
       chunks.push(value);
       received += value.byteLength;
       onChunk(received, total);
     }
 
+    if (!received || (total && total !== received)) throw new Error('파일 전송이 중단되었습니다.');
     const data = new Uint8Array(received);
     let offset = 0;
     for (const c of chunks) {
@@ -407,10 +425,13 @@
 
     busy = true;
     updateControls();
-    setProgress(2, '0%');
+    clearTimeout(progressTimer);
+    setProgress(0, '0%');
 
     const downloaded = [];
     let failCount = 0;
+    let failure = '';
+    let pending = null;
 
     try {
       for (let idx = 0; idx < queued.length; idx++) {
@@ -418,60 +439,58 @@
         setStatus(`${idx + 1} / ${queued.length} 다운로드 중…`);
         try {
           const fileObj = await downloadBlobWithProgress(item, (got, total) => {
-            const partPct = total > 0 ? Math.min(1, got / total) : 0.5;
+            const partPct = total > 0 ? Math.min(1, got / total) : 0;
             const overall = ((idx + partPct) / queued.length) * 100;
-            setProgress(overall, `${Math.round(overall)}%`);
+            setProgress(overall, total ? `${Math.round(overall)}%` : `${idx+1}/${queued.length} · ${(got/1048576).toFixed(1)} MB`);
           });
           downloaded.push({ item, ...fileObj });
         } catch (err) {
           failCount++;
-          console.error(err);
+          failure = err.message;
         }
       }
 
       if (!downloaded.length) {
         setProgress(null);
-        setStatus('다운로드에 실패했습니다. 링크 만료나 서버 차단 여부를 확인하세요.', true);
+        setStatus(failure || '다운로드에 실패했습니다. 링크 만료나 서버 차단 여부를 확인하세요.', true);
         return;
       }
 
       setProgress(100, '100%');
 
-      if (mode === 'share') {
-        const files = downloaded.map((d) => new File([d.data], d.filename, { type: d.mime }));
-        if (navigator.canShare && navigator.canShare({ files })) {
-          try {
-            await navigator.share({
-              files,
-              title: `LinkPocket ${code}`,
-            });
-            for (const d of downloaded) d.item.selected = false;
-            setStatus(
-              `${downloaded.length}개 공유 열림 · '이미지/비디오 저장'을 선택하세요.` +
-                (failCount ? ` (${failCount}개 실패)` : '')
-            );
-          } catch (err) {
-            if (err && err.name === 'AbortError') {
-              setStatus('공유가 취소되었습니다.');
-            } else {
-              setStatus('공유 시트를 열 수 없어 파일 다운로드로 전환했습니다.');
-              saveDownloadedFiles(downloaded, failCount);
-            }
-          }
-        } else {
-          setStatus('이 기기/개수에서는 사진 앱 직접 공유를 지원하지 않아 파일로 저장합니다.');
-          saveDownloadedFiles(downloaded, failCount);
-        }
-      } else {
-        saveDownloadedFiles(downloaded, failCount);
-      }
+      if (mode === 'share' && navigator.share && navigator.canShare) {
+        if (navigator.userActivation?.isActive) await shareFiles(downloaded, failCount);
+        else pending = {downloaded, failCount};
+      } else saveDownloadedFiles(downloaded, failCount);
+    } catch {
+      setStatus('파일을 준비하지 못했습니다. 선택 개수를 줄여 주세요.', true);
     } finally {
       busy = false;
       updateControls();
-      setTimeout(() => {
+      if (pending) {
+        prepared = pending;
+        shareBtn.textContent = '공유 열기';
+        setStatus('파일 준비 완료 · 공유 열기를 눌러 주세요.');
+      }
+      progressTimer = setTimeout(() => {
         if (!busy) setProgress(null);
       }, 1800);
     }
+  }
+
+  async function shareFiles(downloaded, failCount) {
+    try {
+      const files = downloaded.map(d => new File([d.data], d.filename, {type:d.mime}));
+      if (navigator.canShare({files})) {
+        await navigator.share({files});
+        for (const d of downloaded) d.item.selected = false;
+        setStatus(`${files.length}개 공유 완료` + (failCount ? ` · ${failCount}개 실패` : ''));
+        return;
+      }
+    } catch {
+      // Canceled, denied or unsupported file sharing falls back to a download.
+    }
+    saveDownloadedFiles(downloaded, failCount);
   }
 
   function saveDownloadedFiles(downloaded, failCount) {
@@ -495,10 +514,8 @@
 
   // Events
   input.oninput = () => {
-    clearTimeout(timer);
-    updateControls();
+    resetPreview();
     if (!input.value.trim()) {
-      resetPreview();
       return;
     }
     timer = setTimeout(fetchPreview, 500);
@@ -520,7 +537,9 @@
 
   pasteBtn.onclick = async () => {
     try {
+      const snapshot = version;
       const text = await navigator.clipboard.readText();
+      if (busy || version !== snapshot) return;
       if (text && text.trim()) {
         input.value = text.trim();
         updateControls();
@@ -542,7 +561,15 @@
     updateControls();
   };
 
-  shareBtn.onclick = () => handleDownload('share');
+  shareBtn.onclick = async () => {
+    if (!prepared) return handleDownload('share');
+    const batch = prepared;
+    busy = true;
+    updateControls();
+    try { await shareFiles(batch.downloaded, batch.failCount); }
+    catch { setStatus('파일 저장에 실패했습니다.', true); }
+    finally { busy = false; updateControls(); }
+  };
   zipBtn.onclick = () => handleDownload('zip');
 
   // Dialogs
@@ -585,14 +612,18 @@
     });
 
     let refreshing = false;
+    let controlled = Boolean(navigator.serviceWorker.controller);
     navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!controlled) { controlled = true; return; }
       if (refreshing) return;
+      if (busy) { waitingWorker = null; updateToast.hidden = false; return; }
       refreshing = true;
       window.location.reload();
     });
   }
 
   updateReloadBtn.onclick = () => {
+    if (busy) return;
     if (waitingWorker) {
       waitingWorker.postMessage({ type: 'SKIP_WAITING' });
     } else {

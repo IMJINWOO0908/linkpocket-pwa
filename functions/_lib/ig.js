@@ -9,7 +9,7 @@ export function isValidShortcode(id) {
 }
 
 export function isAllowedUrl(raw, media = false) {
-  if (typeof raw !== 'string' || raw.length > 4096) return null;
+  if (typeof raw !== 'string' || raw.length > 4096 || /[\\\s]/.test(raw)) return null;
   let url;
   try {
     url = new URL(raw);
@@ -62,8 +62,9 @@ export function inferExtension(contentType, rawUrl, isVideoHint = false) {
     'video/quicktime': 'mov',
     'video/webm': 'webm',
   };
-  if (map[mime]) return { ext: map[mime], mime, isVideo: mime.startsWith('video/') };
+  if (Object.hasOwn(map, mime)) return { ext: map[mime], mime, isVideo: mime.startsWith('video/') };
 
+  if (mime !== "application/octet-stream") return null;
   try {
     const p = new URL(rawUrl).pathname.toLowerCase();
     for (const ext of ['mp4', 'mov', 'webm', 'jpg', 'jpeg', 'png', 'webp']) {
@@ -80,9 +81,7 @@ export function inferExtension(contentType, rawUrl, isVideoHint = false) {
     // ignore
   }
 
-  return isVideoHint
-    ? { ext: 'mp4', mime: 'video/mp4', isVideo: true }
-    : { ext: 'jpg', mime: 'image/jpeg', isVideo: false };
+  return null;
 }
 
 export async function safeFetch(rawUrl, { media = false, timeoutMs = 15000, headers = {} } = {}) {
@@ -116,6 +115,7 @@ export async function safeFetch(rawUrl, { media = false, timeoutMs = 15000, head
       });
 
       if ([301, 302, 303, 307, 308].includes(res.status)) {
+        res.body?.cancel().catch(() => {});
         const loc = res.headers.get('Location');
         if (!loc) {
           const err = new Error('리다이렉트 주소를 확인할 수 없습니다.');
@@ -126,7 +126,7 @@ export async function safeFetch(rawUrl, { media = false, timeoutMs = 15000, head
         const nextHost = (() => {
           try { return new URL(nextRaw).pathname.toLowerCase(); } catch { return ''; }
         })();
-        if (!media && nextHost.includes('/accounts/login')) {
+        if (nextHost.includes('/accounts/login')) {
           const err = new Error('Instagram에서 로그인을 요구하고 있습니다. 공개 게시물 여부 또는 서버 IP 제한을 확인해 주세요.');
           err.code = 'login_required';
           throw err;
@@ -165,11 +165,13 @@ export function extractMediaFromBody(s, id) {
   function walk(o) {
     if (!o || typeof o !== 'object' || found.length) return;
     if (o.code === id || o.shortcode === id) {
-      const list =
-        o.carousel_media ||
-        o.edge_sidecar_to_children?.edges?.map((e) => e?.node).filter(Boolean) ||
-        [o];
-
+      const edges = o.edge_sidecar_to_children?.edges;
+      const children = Array.isArray(edges) ? edges.map(e => e?.node).filter(Boolean) : [];
+      const list = Array.isArray(o.carousel_media) && o.carousel_media.length
+        ? o.carousel_media : children.length ? children : [o];
+      const pick = (versions, fallback) =>
+        (Array.isArray(versions) && versions.find(v => isAllowedUrl(v?.url, true))?.url)
+        || (isAllowedUrl(fallback, true) ? fallback : null);
       const candidateItems = list
         .map((x, i) => {
           if (!x || typeof x !== 'object') return null;
@@ -180,9 +182,8 @@ export function extractMediaFromBody(s, id) {
               x.video_url ||
               (Array.isArray(x.video_versions) && x.video_versions.length > 0)
           );
-          const videoUrl = x.video_versions?.[0]?.url || x.video_url || null;
-          const imageUrl =
-            x.image_versions2?.candidates?.[0]?.url || x.display_url || null;
+          const videoUrl = pick(x.video_versions, x.video_url);
+          const imageUrl = pick(x.image_versions2?.candidates, x.display_url);
           const mediaUrl = videoUrl || (isVideoType ? null : imageUrl);
           if (!mediaUrl || !isAllowedUrl(mediaUrl, true)) return null;
           const thumbUrl = imageUrl && isAllowedUrl(imageUrl, true) ? imageUrl : null;
@@ -218,7 +219,7 @@ export function extractMediaFromBody(s, id) {
 
   if (!found.length) {
     const trimmed = s.trim();
-    const blocks = trimmed.startsWith('{')
+    const blocks = /^[{\[]/.test(trimmed)
       ? [s]
       : Array.from(s.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi), (m) => m[1]);
     for (const t of blocks) {
@@ -231,10 +232,11 @@ export function extractMediaFromBody(s, id) {
     }
   }
 
-  if (!found.length && s.includes(`/p/${id}/`) && !/GraphVideo|GraphSidecar|"isRichEmbed":true/.test(s)) {
-    const m = s.match(/<img[^>]*class="EmbeddedMediaImage"[^>]*src="([^"]+)"/i);
-    if (m) {
-      const url = m[1].replaceAll('&amp;', '&');
+  if (!found.length && s.includes(`/p/${id}/`) && !/GraphVideo|GraphSidecar|"isRichEmbed"\s*:\s*true|carousel_media|edge_sidecar_to_children|"is_video"\s*:\s*true/.test(s)) {
+    for (const [tag] of s.matchAll(/<img\b[^>]*>/gi)) {
+      const classes = tag.match(/\sclass\s*=\s*["']([^"']*)["']/i)?.[1] || '';
+      if (!classes.split(/\s+/).includes('EmbeddedMediaImage')) continue;
+      const url = tag.match(/\ssrc\s*=\s*["']([^"']+)["']/i)?.[1]?.replace(/&(?:amp|#38|#x26);/gi, '&');
       if (isAllowedUrl(url, true)) {
         found = [{ i: 0, url, thumb: url, video: false }];
       }
@@ -246,6 +248,7 @@ export function extractMediaFromBody(s, id) {
 
 export function isSameOriginAllowed(request) {
   const origin = request.headers.get('Origin');
+  if (request.headers.get('Sec-Fetch-Site') === 'cross-site') return false;
   if (!origin) return true;
   try {
     const reqUrl = new URL(request.url);
@@ -253,4 +256,37 @@ export function isSameOriginAllowed(request) {
   } catch {
     return false;
   }
+}
+
+// Enforce the limit on decoded bytes, including chunked responses.
+export function limitedBody(response, limit, timeout = 30000) {
+  const reader = response.body?.getReader();
+  const length = response.headers.has('content-encoding') ? 0 : Number(response.headers.get('content-length'));
+  let size = 0;
+  return new ReadableStream({
+    async pull(controller) {
+      let timer;
+      try {
+        if (!reader) throw new Error('빈 응답입니다.');
+        const {done, value} = await Promise.race([
+          reader.read(),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(Object.assign(new Error('전송 시간 초과'), {code:'timeout'})), timeout);
+          }),
+        ]);
+        if (done) {
+          if (!size || (length && size !== length)) throw new Error('파일이 완전하지 않습니다.');
+          controller.close();
+          return;
+        }
+        size += value.byteLength;
+        if (size > limit) throw Object.assign(new Error('크기 제한 초과'), {code:'too_large'});
+        controller.enqueue(value);
+      } catch (error) {
+        controller.error(error);
+        reader?.cancel().catch(() => {});
+      } finally { clearTimeout(timer); }
+    },
+    cancel(reason) { return reader?.cancel(reason); },
+  });
 }

@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'linkpocket-pwa-v1.0.0';
+const CACHE_VERSION = 'linkpocket-pwa-v1.0.1';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -15,7 +15,7 @@ const APP_SHELL = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_VERSION).then((cache) => cache.addAll(APP_SHELL))
+    caches.open(CACHE_VERSION).then((cache) => cache.addAll(APP_SHELL.map(path => new Request(path, {cache:'reload'}))))
   );
 });
 
@@ -36,7 +36,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
-    self.skipWaiting();
+    event.waitUntil(self.skipWaiting());
   }
 });
 
@@ -51,34 +51,9 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/api/')) return;
 
   // Network-first for navigation / HTML so updates arrive promptly
-  if (req.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('.html')) {
-    event.respondWith(
-      fetch(req)
-        .then((res) => {
-          if (res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_VERSION).then((cache) => cache.put(req, copy));
-          }
-          return res;
-        })
-        .catch(() => caches.match('/index.html'))
-    );
-    return;
-  }
-
-  // Stale-while-revalidate for static assets
-  event.respondWith(
-    caches.match(req).then((cached) => {
-      const fetchPromise = fetch(req)
-        .then((res) => {
-          if (res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_VERSION).then((cache) => cache.put(req, copy));
-          }
-          return res;
-        })
-        .catch(() => cached);
-      return cached || fetchPromise;
-    })
-  );
+  // Only immutable entries from this worker's installation. Never store query strings.
+  if (!APP_SHELL.includes(url.pathname)) return;
+  event.respondWith(caches.open(CACHE_VERSION).then(async cache =>
+    (await cache.match(url.pathname)) || fetch(req)
+  ));
 });
