@@ -63,3 +63,20 @@ const {spawnSync}=await import('node:child_process');
 const check=spawnSync('python3',['-c','import io,sys,zipfile; z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())); assert z.namelist()==["사진.jpg","clip.mp4"] and all(i.compress_type==0 and z.read(i)==b"123456789" for i in z.infolist())'],{input:Buffer.from(await zip.arrayBuffer())});
 assert.equal(check.status,0);
 console.log('Parser, endpoints, redirects, limits, CRC32 and ZIP passed');
+
+let canceled=false;
+globalThis.fetch=async()=>new Response(new ReadableStream({
+  pull(c){c.enqueue(chunk)},
+  cancel(){canceled=true},
+}),{headers});
+await (await download(d)).body.cancel();
+assert(canceled);
+assert.equal((await thumb(d)).status,413);
+globalThis.fetch=async()=>new Response('abc',{headers:{...headers,'Content-Length':'4'}});
+await assert.rejects((await download(d)).arrayBuffer());
+globalThis.fetch=async()=>new Response('{"message":"login_required"}');
+assert.equal((await (await post(p)).json()).code,'login_required');
+globalThis.fetch=async()=>new Response('{"message":"challenge_required"}');
+assert.equal((await (await post(p)).json()).code,'upstream_blocked');
+assert.equal((await post({request:new Request(p.request.url,{headers:{Origin:'https://example.org'}})})).status,403);
+console.log('Cancellation, thumbnail limit, truncation, blocks and origin checks passed');
