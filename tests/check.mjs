@@ -55,14 +55,16 @@ for(const count of [100,101]){
  else await assert.rejects(drain(),{code:'too_large'});
 }
 const app=readFileSync('public/app.js','utf8');
-const {crc32,buildZip}=Function(app.slice(app.indexOf('const CRC_TABLE'),app.indexOf('function triggerBrowserDownload'))+';return {crc32,buildZip}')();
-const data=new TextEncoder().encode('123456789');
-assert.equal(crc32(data),0xcbf43926);
-const zip=buildZip(['사진.jpg','clip.mp4'].map(filename=>({filename,data})));
-const {spawnSync}=await import('node:child_process');
-const check=spawnSync('python3',['-c','import io,sys,zipfile; z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())); assert z.namelist()==["사진.jpg","clip.mp4"] and all(i.compress_type==0 and z.read(i)==b"123456789" for i in z.infolist())'],{input:Buffer.from(await zip.arrayBuffer())});
-assert.equal(check.status,0);
-console.log('Parser, endpoints, redirects, limits, CRC32 and ZIP passed');
+const {mediaDownloadUrl}=Function(app.slice(app.indexOf('function mediaDownloadUrl'),app.indexOf('async function downloadBlobWithProgress'))+';return {mediaDownloadUrl}')();
+assert.equal(mediaDownloadUrl('Abc12',{i:0,url:jpg,video:false}),`/api/download?url=${encodeURIComponent(jpg)}&name=Abc12_01&v=0`);
+assert.equal(mediaDownloadUrl('Abc12',{i:1,url:mp4,video:true}),`/api/download?url=${encodeURIComponent(mp4)}&name=Abc12_02&v=1`);
+assert(!/buildZip|application\/zip|zipBtn|\.zip\b/i.test(app),'no ZIP bundling left in app.js');
+const indexHtml=readFileSync('public/index.html','utf8');
+assert(!/zip/i.test(indexHtml),'no ZIP wording left in index.html');
+assert(/id="dlBtn"/.test(indexHtml),'individual download button present');
+const sw=readFileSync('public/sw.js','utf8');
+assert(!/linkpocket-pwa-v1\.0\.1/.test(sw),'service worker cache version bumped');
+console.log('Parser, endpoints, redirects, limits, per-item links and no-ZIP checks passed');
 
 let canceled=false;
 globalThis.fetch=async()=>new Response(new ReadableStream({

@@ -302,10 +302,18 @@ h2 {
   display: none;
 }
 
+.media-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
 .media-card {
   position: relative;
   display: flex;
   flex-direction: column;
+  width: 100%;
   padding: 4px 4px 9px;
   background: var(--surface-card);
   color: #385359;
@@ -397,6 +405,61 @@ h2 {
 .media-card[aria-pressed="true"]::after {
   content: "✓";
   background: var(--brand);
+}
+
+/* Per-item actions: individual download link + single-item share */
+.item-actions {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 6px;
+}
+
+.item-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 8px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+  color: var(--brand);
+  background: var(--brand-soft);
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.14s var(--ease), background-color 0.18s var(--ease), opacity 0.18s var(--ease);
+}
+
+.item-action:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.item-action:hover:not(:disabled):not(.is-disabled) {
+  background: #d3eee3;
+}
+
+.item-action:active:not(:disabled):not(.is-disabled) {
+  transform: scale(0.97);
+}
+
+.item-action:disabled,
+.item-action.is-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+  cursor: not-allowed;
+}
+
+.item-action.item-share {
+  color: #fff;
+  background: var(--brand);
+}
+
+.item-action.item-share:hover:not(:disabled):not(.is-disabled) {
+  background: var(--brand-hover);
 }
 
 /* Empty state */
@@ -575,9 +638,11 @@ h2 {
 .btn-primary,
 .btn-secondary {
   height: 52px;
+  padding: 0 8px;
   border-radius: var(--radius-md);
   font-size: 16px;
   font-weight: 700;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -728,12 +793,13 @@ h2 {
     display: none;
   }
   .action-buttons {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 1fr 1.45fr;
   }
   .btn-primary,
   .btn-secondary {
-    font-size: 15px;
+    font-size: 14px;
     height: 48px;
+    padding: 0 6px;
   }
 }
 

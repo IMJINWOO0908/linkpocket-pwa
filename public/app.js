@@ -12,7 +12,7 @@
   const summary = $('summary');
   const allBtn = $('all');
   const shareBtn = $('shareBtn');
-  const zipBtn = $('zipBtn');
+  const dlBtn = $('dlBtn');
   const dest = $('dest');
   const progressWrap = $('progressWrap');
   const progressBar = $('progressBar');
@@ -33,6 +33,15 @@
   let progressTimer;
   let waitingWorker = null;
   let activeObjectUrls = [];
+  const DOWNLOAD_STAGGER_MS = 500;
+
+  function hasFileShare() {
+    return typeof navigator.share === 'function' && typeof navigator.canShare === 'function';
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
 
   function revokeThumbs() {
     for (const u of activeObjectUrls) URL.revokeObjectURL(u);
@@ -77,21 +86,21 @@
     pasteBtn.hidden = busy;
     input.disabled = busy;
 
-    const canShareFiles = typeof navigator.share === 'function' && typeof navigator.canShare === 'function';
+    const canShareFiles = hasFileShare();
     shareBtn.disabled = busy || !n;
     prepared = null;
     shareBtn.textContent = canShareFiles ? '사진 앱 저장' : '파일 저장';
     shareBtn.title = canShareFiles ? '공유 시트에서 이미지/비디오 저장' : '이 브라우저는 파일 공유를 지원하지 않습니다.';
-    zipBtn.disabled = busy || !n;
+    dlBtn.disabled = busy || !n;
 
     if (busy) {
-      zipBtn.textContent = '처리 중…';
+      dlBtn.textContent = '처리 중…';
     } else if (n === 1) {
-      zipBtn.textContent = '↓  1개 다운로드';
+      dlBtn.textContent = '↓  낱장 다운로드';
     } else if (n > 1) {
-      zipBtn.textContent = `↓  ${n}개 ZIP 다운로드`;
+      dlBtn.textContent = `↓  ${n}개 낱장 다운로드`;
     } else {
-      zipBtn.textContent = '선택 다운로드';
+      dlBtn.textContent = '낱장 다운로드';
     }
 
     for (const x of items) {
@@ -99,6 +108,12 @@
         x.btn.setAttribute('aria-pressed', String(x.selected));
         x.btn.disabled = busy;
       }
+      if (x.link) {
+        x.link.classList.toggle('is-disabled', busy);
+        x.link.setAttribute('aria-disabled', String(busy));
+        x.link.tabIndex = busy ? -1 : 0;
+      }
+      if (x.shareBtn) x.shareBtn.disabled = busy;
     }
   }
 
@@ -110,7 +125,7 @@
     code = '';
     grid.textContent = '';
     setEmptyMessage(message);
-    setStatus('저장 위치 · 공유(사진 앱) 또는 파일 다운로드');
+    setStatus('저장 위치 · 사진 앱 공유 또는 낱장 다운로드');
     setProgress(null);
     updateControls();
   }
@@ -171,10 +186,17 @@
         selected: true,
         btn: null,
         img: null,
+        link: null,
+        shareBtn: null,
+        preparedFile: null,
       }));
 
-      setEmptyMessage('사진이나 영상을 눌러 선택을 변경하세요.');
+      setEmptyMessage('사진이나 영상을 눌러 선택을 변경하세요. 카드 아래 버튼으로 하나씩 저장할 수 있습니다.');
+      const canShareFiles = hasFileShare();
       for (const x of items) {
+        const itemEl = document.createElement('div');
+        itemEl.className = 'media-item';
+
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'media-card';
@@ -193,20 +215,56 @@
 
         wrap.append(fallback, img);
 
+        const kindText = `${x.i + 1}번 ${x.video ? '영상' : '사진'}`;
         const label = document.createElement('span');
         label.className = 'badge-kind';
         label.textContent = `${String(x.i + 1).padStart(2, '0')} ${x.video ? '▶ 영상' : '사진'}`;
 
         btn.append(wrap, label);
+        btn.setAttribute('aria-label', `${kindText} 선택 전환`);
         btn.onclick = () => {
           x.selected = !x.selected;
           updateControls();
         };
 
+        const actions = document.createElement('div');
+        actions.className = 'item-actions';
+
+        const link = document.createElement('a');
+        link.className = 'item-action item-download';
+        link.href = mediaDownloadUrl(code, x);
+        link.setAttribute('download', '');
+        link.textContent = '↓ 저장';
+        link.setAttribute('aria-label', `${kindText} 개별 다운로드`);
+        link.title = `${kindText} 낱장 다운로드`;
+        link.onclick = (e) => {
+          if (busy) {
+            e.preventDefault();
+            return;
+          }
+          setStatus(`${kindText}을 낱장 다운로드합니다…`);
+        };
+        actions.append(link);
+
+        let shareItemBtn = null;
+        if (canShareFiles) {
+          shareItemBtn = document.createElement('button');
+          shareItemBtn.type = 'button';
+          shareItemBtn.className = 'item-action item-share';
+          shareItemBtn.textContent = '공유';
+          shareItemBtn.setAttribute('aria-label', `${kindText} 공유 · 사진 앱에 저장`);
+          shareItemBtn.title = `${kindText} 공유 시트에서 사진 앱에 저장`;
+          shareItemBtn.onclick = () => shareSingleItem(x);
+          actions.append(shareItemBtn);
+        }
+
         x.btn = btn;
         x.img = img;
         x.fallback = fallback;
-        grid.append(btn);
+        x.link = link;
+        x.shareBtn = shareItemBtn;
+        itemEl.append(btn, actions);
+        grid.append(itemEl);
       }
       updateControls();
       loadThumbs(v, items.slice());
@@ -263,10 +321,14 @@
     return map[clean] || (fallbackVideo ? 'mp4' : 'jpg');
   }
 
+  function mediaDownloadUrl(shortcode, item) {
+    const baseName = `${shortcode}_${String(item.i + 1).padStart(2, '0')}`;
+    return `/api/download?url=${encodeURIComponent(item.url)}&name=${encodeURIComponent(baseName)}&v=${item.video ? '1' : '0'}`;
+  }
+
   async function downloadBlobWithProgress(item, onChunk) {
     const baseName = `${code}_${String(item.i + 1).padStart(2, '0')}`;
-    const apiUrl = `/api/download?url=${encodeURIComponent(item.url)}&name=${encodeURIComponent(baseName)}&v=${item.video ? '1' : '0'}`;
-    const res = await fetch(apiUrl, { cache: 'no-store' });
+    const res = await fetch(mediaDownloadUrl(code, item), { cache: 'no-store' });
     if (!res.ok) {
       let msg = '미디어 다운로드에 실패했습니다.';
       try {
@@ -288,7 +350,7 @@
     if (!res.body || !res.body.getReader) {
       const buf = new Uint8Array(await res.arrayBuffer());
       if (!buf.length || buf.length > limit || (total && buf.length !== total)) throw new Error('파일 크기를 확인하세요.');
-      onChunk(buf.byteLength, buf.byteLength);
+      if (onChunk) onChunk(buf.byteLength, buf.byteLength);
       return { filename, mime, data: buf };
     }
 
@@ -304,7 +366,7 @@
       }
       chunks.push(value);
       received += value.byteLength;
-      onChunk(received, total);
+      if (onChunk) onChunk(received, total);
     }
 
     if (!received || (total && total !== received)) throw new Error('파일 전송이 중단되었습니다.');
@@ -317,97 +379,6 @@
     return { filename, mime, data };
   }
 
-  // Pure JS CRC32 + STORE ZIP generator (zero external dependencies)
-  const CRC_TABLE = (() => {
-    const t = new Uint32Array(256);
-    for (let i = 0; i < 256; i++) {
-      let c = i;
-      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-      t[i] = c >>> 0;
-    }
-    return t;
-  })();
-
-  function crc32(bytes) {
-    let c = 0xffffffff;
-    for (let i = 0; i < bytes.length; i++) {
-      c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
-    }
-    return (c ^ 0xffffffff) >>> 0;
-  }
-
-  function buildZip(entries) {
-    const encoder = new TextEncoder();
-    const localParts = [];
-    const centralParts = [];
-    let offset = 0;
-
-    const now = new Date();
-    const dosTime = ((now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1)) & 0xffff;
-    const dosDate = (((Math.max(1980, now.getFullYear()) - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate()) & 0xffff;
-
-    for (const entry of entries) {
-      const nameBytes = encoder.encode(entry.filename);
-      const data = entry.data;
-      const crc = crc32(data);
-
-      const localHeader = new Uint8Array(30 + nameBytes.length);
-      const lv = new DataView(localHeader.buffer);
-      lv.setUint32(0, 0x04034b50, true);
-      lv.setUint16(4, 20, true);
-      lv.setUint16(6, 0x0800, true); // UTF-8
-      lv.setUint16(8, 0, true); // STORE
-      lv.setUint16(10, dosTime, true);
-      lv.setUint16(12, dosDate, true);
-      lv.setUint32(14, crc, true);
-      lv.setUint32(18, data.byteLength, true);
-      lv.setUint32(22, data.byteLength, true);
-      lv.setUint16(26, nameBytes.length, true);
-      lv.setUint16(28, 0, true);
-      localHeader.set(nameBytes, 30);
-
-      localParts.push(localHeader, data);
-
-      const centralHeader = new Uint8Array(46 + nameBytes.length);
-      const cv = new DataView(centralHeader.buffer);
-      cv.setUint32(0, 0x02014b50, true);
-      cv.setUint16(4, 20, true);
-      cv.setUint16(6, 20, true);
-      cv.setUint16(8, 0x0800, true);
-      cv.setUint16(10, 0, true);
-      cv.setUint16(12, dosTime, true);
-      cv.setUint16(14, dosDate, true);
-      cv.setUint32(16, crc, true);
-      cv.setUint32(20, data.byteLength, true);
-      cv.setUint32(24, data.byteLength, true);
-      cv.setUint16(28, nameBytes.length, true);
-      cv.setUint16(30, 0, true);
-      cv.setUint16(32, 0, true);
-      cv.setUint16(34, 0, true);
-      cv.setUint16(36, 0, true);
-      cv.setUint32(38, 0, true);
-      cv.setUint32(42, offset, true);
-      centralHeader.set(nameBytes, 46);
-
-      centralParts.push(centralHeader);
-      offset += localHeader.byteLength + data.byteLength;
-    }
-
-    const centralSize = centralParts.reduce((s, p) => s + p.byteLength, 0);
-    const eocd = new Uint8Array(22);
-    const ev = new DataView(eocd.buffer);
-    ev.setUint32(0, 0x06054b50, true);
-    ev.setUint16(4, 0, true);
-    ev.setUint16(6, 0, true);
-    ev.setUint16(8, entries.length, true);
-    ev.setUint16(10, entries.length, true);
-    ev.setUint32(12, centralSize, true);
-    ev.setUint32(16, offset, true);
-    ev.setUint16(20, 0, true);
-
-    return new Blob([...localParts, ...centralParts, eocd], { type: 'application/zip' });
-  }
-
   function triggerBrowserDownload(blob, filename) {
     const objUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -417,6 +388,21 @@
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+  }
+
+  function saveSingleFile(fileObj) {
+    triggerBrowserDownload(new Blob([fileObj.data], { type: fileObj.mime }), fileObj.filename);
+  }
+
+  async function sharePreparedFiles(downloaded) {
+    const files = downloaded.map((d) => new File([d.data], d.filename, { type: d.mime }));
+    if (typeof navigator.canShare !== 'function' || !navigator.canShare({ files })) return 'unsupported';
+    try {
+      await navigator.share({ files });
+      return 'shared';
+    } catch (err) {
+      return err && err.name === 'AbortError' ? 'canceled' : 'failed';
+    }
   }
 
   async function handleDownload(mode) {
@@ -433,35 +419,73 @@
     let failure = '';
     let pending = null;
 
+    const onProgress = (idx) => (got, total) => {
+      const partPct = total > 0 ? Math.min(1, got / total) : 0;
+      const overall = ((idx + partPct) / queued.length) * 100;
+      setProgress(
+        overall,
+        total ? `${Math.round(overall)}%` : `${idx + 1}/${queued.length} · ${(got / 1048576).toFixed(1)} MB`
+      );
+    };
+
     try {
-      for (let idx = 0; idx < queued.length; idx++) {
-        const item = queued[idx];
-        setStatus(`${idx + 1} / ${queued.length} 다운로드 중…`);
-        try {
-          const fileObj = await downloadBlobWithProgress(item, (got, total) => {
-            const partPct = total > 0 ? Math.min(1, got / total) : 0;
-            const overall = ((idx + partPct) / queued.length) * 100;
-            setProgress(overall, total ? `${Math.round(overall)}%` : `${idx+1}/${queued.length} · ${(got/1048576).toFixed(1)} MB`);
-          });
-          downloaded.push({ item, ...fileObj });
-        } catch (err) {
-          failCount++;
-          failure = err.message;
+      if (mode === 'share') {
+        for (let idx = 0; idx < queued.length; idx++) {
+          const item = queued[idx];
+          setStatus(`${idx + 1} / ${queued.length} 공유 준비 중…`);
+          try {
+            const fileObj = await downloadBlobWithProgress(item, onProgress(idx));
+            downloaded.push({ item, ...fileObj });
+          } catch (err) {
+            failCount++;
+            failure = err.message;
+          }
         }
+
+        if (!downloaded.length) {
+          setProgress(null);
+          setStatus(failure || '다운로드에 실패했습니다. 링크 만료나 서버 차단 여부를 확인하세요.', true);
+          return;
+        }
+
+        setProgress(100, '100%');
+
+        if (hasFileShare()) {
+          if (navigator.userActivation?.isActive) await shareFiles(downloaded, failCount);
+          else pending = { downloaded, failCount };
+        } else {
+          await saveDownloadedFiles(downloaded, failCount);
+        }
+      } else {
+        // Individual (one-by-one) downloads — never bundled.
+        for (let idx = 0; idx < queued.length; idx++) {
+          const item = queued[idx];
+          setStatus(`${idx + 1} / ${queued.length} 낱장 다운로드 중…`);
+          try {
+            const fileObj = await downloadBlobWithProgress(item, onProgress(idx));
+            saveSingleFile(fileObj);
+            item.selected = false;
+            updateControls();
+            downloaded.push({ item, filename: fileObj.filename });
+          } catch (err) {
+            failCount++;
+            failure = err.message;
+          }
+          if (idx < queued.length - 1) await sleep(DOWNLOAD_STAGGER_MS);
+        }
+
+        if (!downloaded.length) {
+          setProgress(null);
+          setStatus(failure || '다운로드에 실패했습니다. 링크 만료나 서버 차단 여부를 확인하세요.', true);
+          return;
+        }
+
+        setProgress(100, '100%');
+        setStatus(
+          `${downloaded.length}개 낱장 다운로드 완료 · 각 파일이 따로 저장됩니다(파일 앱 > 다운로드).` +
+            (failCount ? ` · ${failCount}개 실패` : '')
+        );
       }
-
-      if (!downloaded.length) {
-        setProgress(null);
-        setStatus(failure || '다운로드에 실패했습니다. 링크 만료나 서버 차단 여부를 확인하세요.', true);
-        return;
-      }
-
-      setProgress(100, '100%');
-
-      if (mode === 'share' && navigator.share && navigator.canShare) {
-        if (navigator.userActivation?.isActive) await shareFiles(downloaded, failCount);
-        else pending = {downloaded, failCount};
-      } else saveDownloadedFiles(downloaded, failCount);
     } catch {
       setStatus('파일을 준비하지 못했습니다. 선택 개수를 줄여 주세요.', true);
     } finally {
@@ -479,37 +503,83 @@
   }
 
   async function shareFiles(downloaded, failCount) {
-    try {
-      const files = downloaded.map(d => new File([d.data], d.filename, {type:d.mime}));
-      if (navigator.canShare({files})) {
-        await navigator.share({files});
-        for (const d of downloaded) d.item.selected = false;
-        setStatus(`${files.length}개 공유 완료` + (failCount ? ` · ${failCount}개 실패` : ''));
-        return;
-      }
-    } catch {
-      // Canceled, denied or unsupported file sharing falls back to a download.
-    }
-    saveDownloadedFiles(downloaded, failCount);
-  }
-
-  function saveDownloadedFiles(downloaded, failCount) {
-    if (downloaded.length === 1) {
-      const d = downloaded[0];
-      triggerBrowserDownload(new Blob([d.data], { type: d.mime }), d.filename);
-      d.item.selected = false;
-      setStatus(`1개 다운로드 완료 (${d.filename})` + (failCount ? ` · ${failCount}개 실패` : ''));
+    const result = await sharePreparedFiles(downloaded);
+    if (result === 'shared') {
+      for (const d of downloaded) d.item.selected = false;
+      setStatus(
+        `${downloaded.length}개 공유 완료 · 공유 시트에서 '이미지/비디오 저장'을 선택하세요.` +
+          (failCount ? ` · ${failCount}개 실패` : '')
+      );
       return;
     }
+    // Canceled, denied or unsupported file sharing falls back to individual downloads.
+    await saveDownloadedFiles(downloaded, failCount);
+  }
 
-    const zipBlob = buildZip(downloaded);
-    const zipName = `LinkPocket_${code}_${downloaded.length}files.zip`;
-    triggerBrowserDownload(zipBlob, zipName);
-    for (const d of downloaded) d.item.selected = false;
+  async function saveDownloadedFiles(downloaded, failCount) {
+    for (let idx = 0; idx < downloaded.length; idx++) {
+      const d = downloaded[idx];
+      saveSingleFile(d);
+      d.item.selected = false;
+      updateControls();
+      if (idx < downloaded.length - 1) await sleep(DOWNLOAD_STAGGER_MS);
+    }
     setStatus(
-      `${downloaded.length}개 ZIP 다운로드 완료 · 파일 앱에서 압축을 푸세요.` +
-        (failCount ? ` (${failCount}개 실패)` : '')
+      (downloaded.length === 1
+        ? `1개 낱장 다운로드 완료 (${downloaded[0].filename})`
+        : `${downloaded.length}개 낱장 다운로드 완료 · 각 파일이 따로 저장됩니다(파일 앱 > 다운로드).`) +
+        (failCount ? ` · ${failCount}개 실패` : '')
     );
+  }
+
+  async function shareSingleItem(item) {
+    if (busy || !item.shareBtn) return;
+    const btnEl = item.shareBtn;
+    const kindText = `${item.i + 1}번 ${item.video ? '영상' : '사진'}`;
+    busy = true;
+    updateControls();
+
+    let d = item.preparedFile;
+    if (!d) {
+      btnEl.textContent = '준비 중…';
+      try {
+        const fileObj = await downloadBlobWithProgress(item, null);
+        d = { item, ...fileObj };
+      } catch (err) {
+        btnEl.textContent = '공유';
+        busy = false;
+        updateControls();
+        setStatus(err.message || '파일을 준비하지 못했습니다.', true);
+        return;
+      }
+      if (!navigator.userActivation?.isActive) {
+        item.preparedFile = d;
+        btnEl.textContent = '공유 열기';
+        busy = false;
+        updateControls();
+        setStatus(`${kindText} 준비 완료 · '공유 열기'를 눌러 사진 앱에 저장하세요.`);
+        return;
+      }
+    }
+
+    const result = await sharePreparedFiles([d]);
+    if (result === 'shared') {
+      item.preparedFile = null;
+      item.selected = false;
+      btnEl.textContent = '공유';
+      setStatus(`${kindText} 공유 완료 · 공유 시트에서 '이미지/비디오 저장'을 선택하세요.`);
+    } else if (result === 'unsupported') {
+      item.preparedFile = null;
+      btnEl.textContent = '공유';
+      saveSingleFile(d);
+      setStatus(`${kindText}을 낱장 다운로드했습니다.`);
+    } else {
+      item.preparedFile = d;
+      btnEl.textContent = '공유 열기';
+      setStatus(`공유 시트를 열지 못했습니다. '공유 열기'를 다시 눌러 주세요.`);
+    }
+    busy = false;
+    updateControls();
   }
 
   // Events
@@ -570,7 +640,7 @@
     catch { setStatus('파일 저장에 실패했습니다.', true); }
     finally { busy = false; updateControls(); }
   };
-  zipBtn.onclick = () => handleDownload('zip');
+  dlBtn.onclick = () => handleDownload('download');
 
   // Dialogs
   $('noticeBtn').onclick = () => $('noticeDialog').showModal();
